@@ -1,0 +1,259 @@
+//! End-to-end conversion tests on the pleading fixtures.
+//!
+//! These compile real Typst documents and inspect the resulting model and
+//! package. Pixel-level alignment against Typst's PDF is checked by
+//! `tests/tools/compare.py` (needs LibreOffice), see the README.
+
+use std::io::Read;
+use std::path::Path;
+
+use typst_docx::model::{Block, Drawing, Inline};
+use typst_docx::world::WorldOptions;
+use typst_docx::{DocxDocument, compile_file};
+
+fn compile(name: &str) -> DocxDocument {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
+    let compiled = compile_file(&path, &WorldOptions::default()).expect("world");
+    match compiled.document {
+        Ok(doc) => doc,
+        Err(errors) => panic!("compilation failed: {:?}", errors.iter().map(|e| &e.message).collect::<Vec<_>>()),
+    }
+}
+
+fn text_boxes(drawings: &[Drawing]) -> Vec<String> {
+    drawings
+        .iter()
+        .filter_map(|d| match d {
+            Drawing::TextBox { inlines, .. } => Some(
+                inlines
+                    .iter()
+                    .map(|i| match i {
+                        Inline::Text { text, .. } => text.clone(),
+                        Inline::Field { instr, .. } => format!("{{{instr}}}"),
+                        _ => String::new(),
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+fn zip_part(bytes: &[u8], name: &str) -> String {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut out = String::new();
+    zip.by_name(name).unwrap().read_to_string(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn california_pleading_page_setup_matches_typst() {
+    let doc = compile("california-pleading.typ");
+    let s = &doc.model.section;
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    assert!(close(s.page_width, 612.0) && close(s.page_height, 792.0));
+    assert!(close(s.margin.left, 90.0));
+    assert!((s.margin.right - 39.6).abs() < 1e-9);
+    assert!(close(s.margin.bottom, 48.0));
+    // The top margin is pulled up slightly so baselines land where Typst's do.
+    assert!(s.margin.top <= 72.0 && s.margin.top > 70.0, "top {}", s.margin.top);
+}
+
+#[test]
+fn california_pleading_furniture_has_rules_numbers_and_page_field() {
+    let doc = compile("california-pleading.typ");
+    let furniture = &doc.model.section.furniture;
+    let lines = furniture.iter().filter(|d| matches!(d, Drawing::Line { .. })).count();
+    // Three vertical rules in the background plus the footer rule.
+    assert_eq!(lines, 4);
+    let texts = text_boxes(furniture);
+    for n in 1..=28 {
+        assert!(texts.contains(&n.to_string()), "missing line number {n}");
+    }
+    assert!(texts.contains(&"{PAGE}".to_string()), "page number should be a field: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("INSERT DOCUMENT TITLE")));
+    assert!(doc.model.section.first_page_furniture.is_none());
+}
+
+#[test]
+fn california_pleading_caption_is_a_two_column_table() {
+    let doc = compile("california-pleading.typ");
+    let table = doc
+        .model
+        .body
+        .iter()
+        .find_map(|b| match b {
+            Block::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("caption table");
+    assert_eq!(table.columns.len(), 2, "zero-width gutter must be dropped");
+    assert!((table.columns[0] - table.columns[1]).abs() < 1e-6);
+    assert_eq!(table.rows.len(), 1);
+    assert_eq!(table.rows[0].height_exact, Some(192.0));
+    let left = &table.rows[0].cells[0];
+    assert!(left.borders.right.is_some() && left.borders.bottom.is_some());
+    assert!(left.borders.top.is_none() && left.borders.left.is_none());
+}
+
+#[test]
+fn grid_pleading_uses_exact_24pt_lines() {
+    let doc = compile("grid-pleading.typ");
+    let pitches: Vec<f64> = doc
+        .model
+        .body
+        .iter()
+        .filter_map(|b| match b {
+            Block::Paragraph(p) if !p.inlines.is_empty() => p.props.line_exact,
+            _ => None,
+        })
+        .collect();
+    let on_grid = pitches.iter().filter(|p| (**p - 24.0).abs() < 1e-6).count();
+    assert!(on_grid >= 8, "expected double-spaced body lines, got {pitches:?}");
+}
+
+#[test]
+fn grid_pleading_has_page_fields_lists_and_page_break() {
+    let doc = compile("grid-pleading.typ");
+    let texts = text_boxes(&doc.model.section.furniture);
+    assert!(
+        texts.iter().any(|t| t.starts_with("Page {PAGE}")),
+        "footer page number should be a field: {texts:?}"
+    );
+    let paragraphs: Vec<&typst_docx::model::Paragraph> = doc
+        .model
+        .body
+        .iter()
+        .filter_map(|b| match b {
+            Block::Paragraph(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    let numbered = paragraphs
+        .iter()
+        .filter(|p| matches!(p.inlines.first(), Some(Inline::Text { text, .. }) if text == "1." || text == "2." || text == "3."))
+        .count();
+    assert_eq!(numbered, 3);
+    assert!(paragraphs.iter().any(|p| p.props.page_break_before));
+    assert!(paragraphs.iter().filter(|p| p.props.outline_level == Some(0)).count() >= 4);
+}
+
+#[test]
+fn package_is_a_valid_zip_with_header_and_document() {
+    let doc = compile("grid-pleading.typ");
+    let bytes = typst_docx::ooxml::write_docx(&doc.model).unwrap();
+    let document = zip_part(&bytes, "word/document.xml");
+    let header = zip_part(&bytes, "word/header1.xml");
+    assert!(document.contains("PLAINTIFF"));
+    assert!(document.contains(r#"<w:headerReference w:type="default" r:id="rIdHeader1"/>"#));
+    assert!(header.contains("wps:wsp"));
+    assert!(header.contains("> PAGE <"));
+}
+
+/// Compiles inline Typst source written to a temporary file.
+fn compile_source(source: &str) -> DocxDocument {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.typ");
+    std::fs::write(&path, source).unwrap();
+    let compiled = compile_file(&path, &WorldOptions::default()).expect("world");
+    match compiled.document {
+        Ok(doc) => doc,
+        Err(errors) => panic!("compilation failed: {:?}", errors.iter().map(|e| &e.message).collect::<Vec<_>>()),
+    }
+}
+
+fn all_text(blocks: &[Block]) -> String {
+    let mut out = String::new();
+    for block in blocks {
+        match block {
+            Block::Paragraph(p) => {
+                for inline in &p.inlines {
+                    if let Inline::Text { text, .. } = inline {
+                        out.push_str(text);
+                    }
+                }
+                out.push('\n');
+            }
+            Block::Table(t) => {
+                for cell in t.rows.iter().flat_map(|r| &r.cells) {
+                    out.push_str(&all_text(&cell.blocks));
+                }
+            }
+        }
+    }
+    out
+}
+
+
+#[test]
+fn table_inside_user_block_is_kept_with_block_box() {
+    let doc = compile_source("#block(fill: red, inset: 4pt)[#table(columns: 2, [a], [b])]\n#block[#grid(columns: 1, [c])]");
+    let text = all_text(&doc.model.body);
+    for t in ["a", "b", "c"] {
+        assert!(text.contains(t), "lost {t}: {text:?}");
+    }
+}
+
+#[test]
+fn empty_tables_are_skipped() {
+    let doc = compile_source("#table()\n#grid()\nafter");
+    let bytes = typst_docx::ooxml::write_docx(&doc.model).unwrap();
+    let xml = zip_part(&bytes, "word/document.xml");
+    // Word rejects a table without rows.
+    for table in xml.split("<w:tbl>").skip(1) {
+        let table = &table[..table.find("</w:tbl>").unwrap()];
+        assert!(table.contains("<w:tr>"), "table without rows: {table}");
+    }
+    assert!(xml.contains("after"));
+}
+
+#[test]
+fn nested_lists_use_typst_markers() {
+    let doc = compile_source("- a\n  - b\n    - c");
+    let text = all_text(&doc.model.body);
+    assert!(text.contains('•') && text.contains('‣') && text.contains('–'), "{text:?}");
+}
+
+#[test]
+fn rowspans_become_vertical_merges() {
+    let doc = compile_source("#table(columns: 2, table.cell(rowspan: 2)[x], [y], [z])");
+    let bytes = typst_docx::ooxml::write_docx(&doc.model).unwrap();
+    let xml = zip_part(&bytes, "word/document.xml");
+    assert!(xml.contains(r#"<w:vMerge w:val="restart"/>"#));
+    assert!(xml.contains("<w:vMerge/>"));
+}
+
+#[test]
+fn roman_page_numbers_become_formatted_fields() {
+    let doc = compile_source(
+        "#set page(height: 200pt, footer: context counter(page).display(\"i\"))\nA\n#pagebreak()\nB",
+    );
+    let bytes = typst_docx::ooxml::write_docx(&doc.model).unwrap();
+    let header = zip_part(&bytes, "word/header1.xml");
+    assert!(header.contains(r"PAGE \* roman"), "{header}");
+}
+
+#[test]
+fn context_in_nested_content_sees_its_real_page() {
+    let doc = compile_source(
+        "#set page(height: 200pt)\nA\n#pagebreak()\n#block[#context here().page()]\n#table([#context here().page()])",
+    );
+    let text = all_text(&doc.model.body);
+    assert!(!text.contains('1'), "nested context should report page 2: {text:?}");
+    assert_eq!(text.matches('2').count(), 2, "{text:?}");
+}
+
+#[test]
+fn page_break_drops_weak_spacing() {
+    let doc = compile_source("A\n#pagebreak()\nB");
+    let b = doc
+        .model
+        .body
+        .iter()
+        .find_map(|b| match b {
+            Block::Paragraph(p) if p.props.page_break_before => Some(p),
+            _ => None,
+        })
+        .expect("paragraph after break");
+    assert!(b.props.space_before.abs() < 1e-9, "space before {}", b.props.space_before);
+}
