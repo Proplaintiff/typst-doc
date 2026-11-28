@@ -10,15 +10,17 @@ use crate::units::{emu, twips};
 const WPS_URI: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 const PIC_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 
-/// Writes a `w:drawing` anchored to the page, behind the text.
-pub fn write_anchor(ctx: &mut Ctx, out: &mut String, drawing: &Drawing) {
+/// Writes a `w:drawing` anchored to the page. Page furniture goes `behind`
+/// the text and is locked; body drawings sit in front, so they are easy to
+/// select and edit.
+pub fn write_anchor(ctx: &mut Ctx, out: &mut String, drawing: &Drawing, behind: bool) {
     let (x, y, w, h) = bounds(drawing);
     let id = ctx.next_id();
     let _ = write!(
         out,
         concat!(
             r#"<w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" "#,
-            r#"relativeHeight="{id}" behindDoc="1" locked="1" layoutInCell="1" allowOverlap="1">"#,
+            r#"relativeHeight="{id}" behindDoc="{behind}" locked="{behind}" layoutInCell="1" allowOverlap="1">"#,
             r#"<wp:simplePos x="0" y="0"/>"#,
             r#"<wp:positionH relativeFrom="page"><wp:posOffset>{x}</wp:posOffset></wp:positionH>"#,
             r#"<wp:positionV relativeFrom="page"><wp:posOffset>{y}</wp:posOffset></wp:positionV>"#,
@@ -26,6 +28,7 @@ pub fn write_anchor(ctx: &mut Ctx, out: &mut String, drawing: &Drawing) {
             r#"<wp:docPr id="{id}" name="Shape {id}"/><wp:cNvGraphicFramePr/>"#,
         ),
         id = id,
+        behind = u8::from(behind),
         x = emu(x),
         y = emu(y),
         w = emu(w),
@@ -201,7 +204,7 @@ mod tests {
             y2: 792.0,
             stroke: Border { width: 0.5, color: Rgb::BLACK },
         };
-        write_anchor(&mut ctx, &mut out, &line);
+        write_anchor(&mut ctx, &mut out, &line, true);
         assert!(out.contains(r#"relativeFrom="page"><wp:posOffset>1066800<"#));
         assert!(out.contains(r#"<wp:extent cx="0" cy="10058400"/>"#));
         assert!(out.contains(r#"prst="line""#));
@@ -220,7 +223,7 @@ mod tests {
             line_exact: 24.0,
             inlines: vec![Inline::Text { text: "1".into(), props: Default::default() }],
         };
-        write_anchor(&mut ctx, &mut out, &tb);
+        write_anchor(&mut ctx, &mut out, &tb, true);
         assert!(out.contains(r#"wrap="none" lIns="0" tIns="0" rIns="0" bIns="0""#));
         assert!(out.contains(r#"w:line="480" w:lineRule="exact""#));
         assert!(out.contains(">1</w:t>"));
@@ -231,8 +234,8 @@ mod tests {
         let mut ctx = Ctx::default();
         let mut out = String::new();
         let rect = Drawing::Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0, fill: None, stroke: None };
-        write_anchor(&mut ctx, &mut out, &rect);
-        write_anchor(&mut ctx, &mut out, &rect);
+        write_anchor(&mut ctx, &mut out, &rect, true);
+        write_anchor(&mut ctx, &mut out, &rect, true);
         assert!(out.contains(r#"docPr id="1""#));
         assert!(out.contains(r#"docPr id="2""#));
     }

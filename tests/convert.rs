@@ -257,3 +257,43 @@ fn page_break_drops_weak_spacing() {
         .expect("paragraph after break");
     assert!(b.props.space_before.abs() < 1e-9, "space before {}", b.props.space_before);
 }
+
+/// Texts of page-anchored text boxes in body paragraphs, per Word page.
+fn body_text_boxes_by_page(blocks: &[Block]) -> Vec<Vec<String>> {
+    let mut pages = vec![Vec::new()];
+    for block in blocks {
+        let Block::Paragraph(p) = block else { continue };
+        if p.props.page_break_before {
+            pages.push(Vec::new());
+        }
+        let drawings: Vec<Drawing> = p
+            .inlines
+            .iter()
+            .filter_map(|i| match i {
+                Inline::Drawing(d) => Some(d.clone()),
+                _ => None,
+            })
+            .collect();
+        pages.last_mut().unwrap().extend(text_boxes(&drawings));
+    }
+    pages
+}
+
+#[test]
+fn placed_content_becomes_anchored_text_on_its_page() {
+    let doc = compile_source(
+        "#set page(height: 200pt, margin: 0pt)\n\
+         #let at(x, y, body) = place(top + left, dx: x, dy: y, body)\n\
+         #block(width: 100%, height: 100%)[#at(72pt, 40pt)[first] #at(72pt, 60pt)[#at(0pt, 10pt)[nested]]]\n\
+         #pagebreak()\n\
+         Flow text\n\
+         #at(100pt, 80pt)[second]",
+    );
+    let pages = body_text_boxes_by_page(&doc.model.body);
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    assert_eq!(pages[0], vec!["first", "nested"]);
+    assert_eq!(pages[1], vec!["second"]);
+    let bytes = typst_docx::ooxml::write_docx(&doc.model).unwrap();
+    let xml = zip_part(&bytes, "word/document.xml");
+    assert!(xml.contains(r#"behindDoc="0""#), "body drawings should be in front");
+}

@@ -154,7 +154,7 @@ pub fn write_inline(ctx: &mut Ctx, out: &mut String, inline: &Inline) {
         }
         Inline::Drawing(drawing) => {
             out.push_str("<w:r>");
-            write_anchor(ctx, out, drawing);
+            write_anchor(ctx, out, drawing, false);
             out.push_str("</w:r>");
         }
     }

@@ -23,6 +23,9 @@ use crate::model::{Drawing, Inline};
 /// Extra width given to text boxes, absorbing font-metric differences.
 const TEXT_BOX_SLACK: f64 = 2.0;
 
+/// Line height of text boxes without a given pitch, relative to font size.
+const TEXT_BOX_LINE: f64 = 1.2;
+
 /// Furniture for the Word section.
 pub struct Furniture {
     pub default: Vec<Drawing>,
@@ -132,66 +135,84 @@ fn is_translation(ts: Transform) -> bool {
 }
 
 fn collect_item(walk: &mut Walk, kind: ArtifactKind, pos: Point, item: &FrameItem, ts: Transform) {
-    let at = pos.transform(ts);
-    let native = is_translation(ts)
-        && match item {
-            FrameItem::Text(text) => {
-                let props = frame_run_props(&text.font, text.size, &text.fill);
-                let drawing = Drawing::TextBox {
-                    x: at.x.to_pt(),
-                    y: at.y.to_pt() - BASELINE_RATIO * walk.pitch,
-                    width: text.width().to_pt() + TEXT_BOX_SLACK,
-                    height: walk.pitch,
-                    line_exact: walk.pitch,
-                    inlines: vec![Inline::Text { text: text.text.to_string(), props }],
-                };
-                walk.pieces.push(Piece { drawing, kind, text: Some(text.text.to_string()) });
-                true
-            }
-            FrameItem::Shape(shape, _) => match &shape.geometry {
-                Geometry::Line(delta) if shape.stroke.is_some() => {
-                    let end = at + *delta;
-                    let drawing = Drawing::Line {
-                        x1: at.x.to_pt(),
-                        y1: at.y.to_pt(),
-                        x2: end.x.to_pt(),
-                        y2: end.y.to_pt(),
-                        stroke: border(shape.stroke.as_ref().unwrap()),
-                    };
-                    walk.pieces.push(Piece { drawing, kind, text: None });
-                    true
-                }
-                Geometry::Rect(size) => {
-                    let fill = shape.fill.as_ref().map(paint_rgb);
-                    if fill.is_some_and(|f| f.is_none()) {
-                        false // gradient or tiling fill
-                    } else {
-                        let drawing = Drawing::Rect {
-                            x: at.x.to_pt(),
-                            y: at.y.to_pt(),
-                            width: size.x.to_pt(),
-                            height: size.y.to_pt(),
-                            fill: fill.flatten(),
-                            stroke: shape.stroke.as_ref().map(border),
-                        };
-                        walk.pieces.push(Piece { drawing, kind, text: None });
-                        true
-                    }
-                }
-                _ => false,
-            },
-            FrameItem::Link(..) => true,
-            _ => false,
-        };
-    if !native {
-        // Keep the item at its place: wrap it in a group carrying the
-        // accumulated transform.
-        let mut single = Frame::soft(walk.leftover.size());
-        single.push(pos, item.clone());
-        let mut group = GroupItem::new(single);
-        group.transform = ts;
-        walk.leftover.push(Point::zero(), FrameItem::Group(group));
+    match native_drawing(pos, item, ts, Some(walk.pitch)) {
+        Some(Some((drawing, text))) => walk.pieces.push(Piece { drawing, kind, text }),
+        Some(None) => {}
+        None => keep_leftover(&mut walk.leftover, pos, item, ts),
     }
+}
+
+/// Converts a frame item at `pos` under transform `ts` into a page-anchored
+/// drawing (with its text, if any). Returns `Some(None)` for items that need
+/// no drawing and `None` for items without a native Word representation.
+/// Text boxes use exact lines `pitch` tall, or a height derived from the font
+/// size when `pitch` is `None`.
+pub(super) fn native_drawing(
+    pos: Point,
+    item: &FrameItem,
+    ts: Transform,
+    pitch: Option<f64>,
+) -> Option<Option<(Drawing, Option<String>)>> {
+    if !is_translation(ts) {
+        return None;
+    }
+    let at = pos.transform(ts);
+    match item {
+        FrameItem::Text(text) => {
+            let props = frame_run_props(&text.font, text.size, &text.fill);
+            let pitch = pitch.unwrap_or(text.size.to_pt() * TEXT_BOX_LINE);
+            let drawing = Drawing::TextBox {
+                x: at.x.to_pt(),
+                y: at.y.to_pt() - BASELINE_RATIO * pitch,
+                width: text.width().to_pt() + TEXT_BOX_SLACK,
+                height: pitch,
+                line_exact: pitch,
+                inlines: vec![Inline::Text { text: text.text.to_string(), props }],
+            };
+            Some(Some((drawing, Some(text.text.to_string()))))
+        }
+        FrameItem::Shape(shape, _) => match &shape.geometry {
+            Geometry::Line(delta) if shape.stroke.is_some() => {
+                let end = at + *delta;
+                let drawing = Drawing::Line {
+                    x1: at.x.to_pt(),
+                    y1: at.y.to_pt(),
+                    x2: end.x.to_pt(),
+                    y2: end.y.to_pt(),
+                    stroke: border(shape.stroke.as_ref().unwrap()),
+                };
+                Some(Some((drawing, None)))
+            }
+            Geometry::Rect(size) => {
+                let fill = shape.fill.as_ref().map(paint_rgb);
+                if fill.is_some_and(|f| f.is_none()) {
+                    return None; // gradient or tiling fill
+                }
+                let drawing = Drawing::Rect {
+                    x: at.x.to_pt(),
+                    y: at.y.to_pt(),
+                    width: size.x.to_pt(),
+                    height: size.y.to_pt(),
+                    fill: fill.flatten(),
+                    stroke: shape.stroke.as_ref().map(border),
+                };
+                Some(Some((drawing, None)))
+            }
+            _ => None,
+        },
+        FrameItem::Link(..) => Some(None),
+        _ => None,
+    }
+}
+
+/// Keeps an item without a native representation at its place in
+/// `leftover`: wrapped in a group carrying the accumulated transform.
+pub(super) fn keep_leftover(leftover: &mut Frame, pos: Point, item: &FrameItem, ts: Transform) {
+    let mut single = Frame::soft(leftover.size());
+    single.push(pos, item.clone());
+    let mut group = GroupItem::new(single);
+    group.transform = ts;
+    leftover.push(Point::zero(), FrameItem::Group(group));
 }
 
 /// Replaces page numbers in header/footer text with `PAGE` fields where the

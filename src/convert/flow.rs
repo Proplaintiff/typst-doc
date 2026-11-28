@@ -13,7 +13,7 @@
 //! below. Knowing both offsets lets us compute the Word spacing that puts every
 //! baseline where Typst put it.
 
-use crate::model::{Block, ParProps, Paragraph, RunProps};
+use crate::model::{Block, Drawing, Inline, ParProps, Paragraph, RunProps};
 
 /// Fraction of an exact-height line that renderers place above the baseline.
 /// Measured with LibreOffice for several heights (24, 12, 40, 13.28pt).
@@ -31,6 +31,9 @@ pub enum FlowItem {
     Elem(Elem),
     /// An explicit page break: weak spacing does not carry across it.
     PageBreak,
+    /// Page-anchored drawings (placed content). They take no space and are
+    /// attached to a paragraph on the same page.
+    Anchor(Vec<Drawing>),
 }
 
 /// Converted content and the offsets of its Word box from its Typst box.
@@ -75,6 +78,7 @@ enum Item {
     Abs(f64, u8),
     Elem(Elem),
     Break,
+    Anchor(Vec<Drawing>),
 }
 
 /// Applies Typst's weak-spacing rules to a flow.
@@ -83,6 +87,7 @@ fn distribute(items: Vec<FlowItem>) -> Vec<Item> {
     for item in items {
         match item {
             FlowItem::Elem(elem) => out.push(Item::Elem(elem)),
+            FlowItem::Anchor(drawings) => out.push(Item::Anchor(drawings)),
             FlowItem::PageBreak => {
                 trim_weak(&mut out);
                 out.push(Item::Break);
@@ -100,9 +105,18 @@ fn distribute(items: Vec<FlowItem>) -> Vec<Item> {
     out
 }
 
+/// Removes trailing weak spacing; anchors take no space and are skipped.
 fn trim_weak(out: &mut Vec<Item>) {
-    while matches!(out.last(), Some(Item::Abs(_, w)) if *w > 0) {
-        out.pop();
+    let mut i = out.len();
+    while i > 0 {
+        match out[i - 1] {
+            Item::Anchor(_) => i -= 1,
+            Item::Abs(_, w) if w > 0 => {
+                out.remove(i - 1);
+                i -= 1;
+            }
+            _ => break,
+        }
     }
 }
 
@@ -116,7 +130,7 @@ fn keep_weak(out: &mut [Item], amount: f64, weakness: u8) -> bool {
                 }
                 return false;
             }
-            Item::Abs(_, _) => {}
+            Item::Abs(_, _) | Item::Anchor(_) => {}
             Item::Elem(_) => return true,
             Item::Break => return false,
         }
@@ -132,11 +146,18 @@ pub fn resolve(items: Vec<FlowItem>) -> Resolved {
     let mut prev_bottom: Option<f64> = None;
     let mut prev_was_table = false;
     let mut after_break = false;
+    // Drawings waiting for a paragraph, and where the current page starts.
+    let mut pending: Vec<Drawing> = Vec::new();
+    let mut page_start = 0;
 
     for item in distribute(items) {
         match item {
             Item::Abs(amount, _) => gap += amount,
+            Item::Anchor(mut drawings) => pending.append(&mut drawings),
             Item::Break => {
+                attach_on_page(&mut resolved.blocks[page_start..], &mut pending);
+                flush_spacer(&mut resolved.blocks, &mut pending);
+                page_start = resolved.blocks.len();
                 // The next element starts a page: it sits at the top margin,
                 // which is already shifted for the common paragraph offset.
                 gap = 0.0;
@@ -147,6 +168,7 @@ pub fn resolve(items: Vec<FlowItem>) -> Resolved {
                 let _ = elem;
             }
             Item::Elem(mut elem) => {
+                attach_first(&mut elem.blocks, &mut pending);
                 match prev_bottom {
                     None => {
                         after_break = false;
@@ -178,12 +200,58 @@ pub fn resolve(items: Vec<FlowItem>) -> Resolved {
             }
         }
     }
+    attach_on_page(&mut resolved.blocks[page_start..], &mut pending);
+    flush_spacer(&mut resolved.blocks, &mut pending);
     // Remaining (strong) spacing extends the Typst box below the last block.
     resolved.bottom = prev_bottom.unwrap_or(0.0) - gap;
     if prev_bottom.is_none() {
         resolved.top = gap;
     }
     resolved
+}
+
+/// Attaches pending drawings to the first top-level paragraph of `blocks`.
+fn attach_first(blocks: &mut [Block], pending: &mut Vec<Drawing>) {
+    if pending.is_empty() {
+        return;
+    }
+    if let Some(par) = blocks.iter_mut().find_map(|b| match b {
+        Block::Paragraph(par) => Some(par),
+        Block::Table(_) => None,
+    }) {
+        prepend_drawings(par, pending);
+    }
+}
+
+/// Attaches pending drawings to the last top-level paragraph of `blocks`
+/// (the blocks of the current page).
+fn attach_on_page(blocks: &mut [Block], pending: &mut Vec<Drawing>) {
+    if pending.is_empty() {
+        return;
+    }
+    if let Some(par) = blocks.iter_mut().rev().find_map(|b| match b {
+        Block::Paragraph(par) => Some(par),
+        Block::Table(_) => None,
+    }) {
+        prepend_drawings(par, pending);
+    }
+}
+
+/// Gives drawings still pending a minimal paragraph of their own.
+fn flush_spacer(blocks: &mut Vec<Block>, pending: &mut Vec<Drawing>) {
+    if pending.is_empty() {
+        return;
+    }
+    let mut block = spacer(MIN_SPACER);
+    if let Block::Paragraph(par) = &mut block {
+        prepend_drawings(par, pending);
+    }
+    blocks.push(block);
+}
+
+fn prepend_drawings(par: &mut Paragraph, pending: &mut Vec<Drawing>) {
+    let drawings = pending.drain(..).map(Inline::Drawing);
+    par.inlines.splice(0..0, drawings);
 }
 
 /// Fits content into a cell with `padding` (top, bottom). The content's

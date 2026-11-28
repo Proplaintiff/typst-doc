@@ -142,7 +142,7 @@ fn furniture_part(ctx: &mut Ctx, root: &str, furniture: &[Drawing]) -> String {
     );
     for drawing in furniture {
         out.push_str("<w:r>");
-        drawing::write_anchor(ctx, &mut out, drawing);
+        drawing::write_anchor(ctx, &mut out, drawing, true);
         out.push_str("</w:r>");
     }
     let _ = write!(out, "</w:p></w:{root}>");

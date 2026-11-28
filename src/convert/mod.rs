@@ -14,6 +14,7 @@ mod grid;
 mod inline;
 mod lists;
 mod page;
+mod placed;
 mod runs;
 pub mod text;
 
@@ -30,7 +31,7 @@ use typst::{Library, World};
 use typst_layout::PagedDocument;
 
 use crate::library::docx_library;
-use crate::model::{Block, Document, Media};
+use crate::model::{Block, Document, Inline, Media};
 
 /// Shared state for one conversion.
 pub struct Converter<'a, 'e> {
@@ -42,6 +43,8 @@ pub struct Converter<'a, 'e> {
     pub par_tops: Vec<f64>,
     /// The latest real document location seen, used to anchor measurement.
     pub measure_base: Location,
+    /// Drawings of placed elements, taken from the paged layout.
+    pub placed: placed::PlacedIndex,
 }
 
 impl Converter<'_, '_> {
@@ -144,7 +147,8 @@ pub fn convert(
     )?;
 
     let geometry = page::geometry(&pairs, styles, paged);
-    let mut conv = Converter { engine: &mut engine, paged_library, media: Vec::new(), par_tops: Vec::new(), measure_base: Location::new(0) };
+    let mut conv = Converter { engine: &mut engine, paged_library, media: Vec::new(), par_tops: Vec::new(), measure_base: Location::new(0), placed: Default::default() };
+    conv.placed = placed::index(&mut conv, paged);
     let items = conv.top_level_flow(&mut locator, &mut pairs, geometry.content_width())?;
     let resolved = flow::resolve(items);
     if resolved.drift > 0.5 {
@@ -204,7 +208,7 @@ fn dominant_pitch(blocks: &[Block]) -> Option<f64> {
 fn collect_pitches(blocks: &[Block], counts: &mut Vec<(i64, usize)>) {
     for block in blocks {
         match block {
-            Block::Paragraph(par) if !par.inlines.is_empty() => {
+            Block::Paragraph(par) if par.inlines.iter().any(|i| !matches!(i, Inline::Drawing(_))) => {
                 if let Some(line) = par.props.line_exact {
                     let key = crate::units::twips(line);
                     match counts.iter_mut().find(|(k, _)| *k == key) {

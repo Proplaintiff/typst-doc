@@ -33,6 +33,8 @@ pub(super) struct FlowState {
     /// Outline level of a heading whose start tag was just seen.
     heading: Option<u8>,
     page_break: bool,
+    /// Whether content was emitted since the start or the last page break.
+    page_has_content: bool,
 }
 
 impl Converter<'_, '_> {
@@ -117,6 +119,11 @@ impl Converter<'_, '_> {
             if pagebreak.boundary.get(styles) {
                 return Ok(());
             }
+            // A weak break only ends a page that has content.
+            if pagebreak.weak.get(styles) && !state.page_has_content {
+                return Ok(());
+            }
+            state.page_has_content = false;
             // Typst starts a new page here: weak spacing around the break
             // disappears, which the flow models with a break item.
             state.page_break = true;
@@ -125,7 +132,12 @@ impl Converter<'_, '_> {
         } else if child.is::<ColbreakElem>() {
             // Columns are not supported; a column break has no Word equivalent.
         } else if child.is::<PlaceElem>() {
-            self.warn(child.span(), "placed content in the body is not supported yet");
+            // The preceding start tag carries the element's location.
+            match self.placed.remove(&self.measure_base) {
+                Some(drawings) if !drawings.is_empty() => items.push(FlowItem::Anchor(drawings)),
+                Some(_) => {}
+                None => self.warn(child.span(), "could not find placed content in the layout"),
+            }
         } else {
             let mut sub = locator.next(&child.span()).split();
             let elem = self.fallback_block(&mut sub, child, styles, width)?;
@@ -314,6 +326,7 @@ fn push_elem(items: &mut Vec<FlowItem>, state: &mut FlowState, mut elem: Elem) {
             }
         }
     }
+    state.page_has_content = true;
     items.push(FlowItem::Elem(elem));
 }
 

@@ -97,12 +97,16 @@ grid. `tests/fixtures/grid-pleading.typ` shows the approach:
   per-cell stroke/inset/fill/alignment, tables inside styled blocks
 - Bullet and numbered lists, including nested markers and custom numbering
 - Horizontal lines
+- Absolutely placed content (`place`) in the body: taken from Typst's layout
+  and written as editable, page-anchored text boxes and shapes on the same
+  page, so forms built from `place` keep their exact positions
 - Page numbers in arabic, roman or letter style (as `PAGE` fields)
 - `context`, counters and queries inside nested content see their real page.
   Nested content uses Typst's measurement mode to borrow locations from the
   paged layout.
 
-**Not yet:** footnotes, math (falls back to an image), `place` in the body,
+**Not yet:** footnotes, math (falls back to an image), floating `place`
+(positioned, but the space Typst reserves for it is not),
 page configuration changes mid-document (Word sections), images as native
 pictures (fall back to PNG), `grid.hline`/`vline`, columns, odd/even headers.
 Headers and footers whose text changes after page 2 for reasons other than
