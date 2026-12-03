@@ -2,6 +2,9 @@
 name = "typst-docx"
 version = "0.1.0"
 edition = "2024"
+description = "Converts between Typst and Word (.docx) with page-accurate layout"
+license = "Apache-2.0"
+repository = "https://github.com/Proplaintiff/typst-doc"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }

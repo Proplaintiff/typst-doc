@@ -177,3 +177,13 @@ Layout: `src/world.rs` (file, font and package access), `src/output.rs`
 (Typst `Output`), `src/library.rs` (DOCX realization rules), `src/convert/`
 (Typst → model), `src/model.rs` (format-neutral Word model), `src/ooxml/`
 (model → `.docx`), `src/import/` (`.docx` → Typst).
+
+## Releases
+
+Pushing a `v*` tag builds Linux binaries for x86_64 and aarch64 in Debian
+bookworm (glibc 2.36, OpenSSL 3) and attaches them to a GitHub release as
+`typst-docx-<tag>-<arch>-linux-gnu.tar.gz`, each with a `.sha256` file.
+
+## License
+
+Apache-2.0, see [LICENSE](LICENSE).

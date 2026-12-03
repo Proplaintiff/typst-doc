@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    # Bookworm's glibc 2.36 and OpenSSL 3 run on Debian bookworm and newer, such as the
+    # python:3.13-slim images.
+    container: rust:1-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: |
+          name="typst-docx-${GITHUB_REF_NAME}-${{ matrix.arch }}-linux-gnu.tar.gz"
+          mkdir dist
+          cp target/release/typst-docx dist/
+          tar -C dist -czf "$name" typst-docx
+          sha256sum "$name" > "$name.sha256"
+          ./dist/typst-docx --help > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: typst-docx-${{ matrix.arch }}
+          path: typst-docx-*.tar.gz*
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" typst-docx-*.tar.gz typst-docx-*.tar.gz.sha256
+          --repo "$GITHUB_REPOSITORY" --title "typst-docx $GITHUB_REF_NAME" --generate-notes
