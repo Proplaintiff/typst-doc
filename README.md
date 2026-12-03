@@ -35,7 +35,12 @@ Options: `--root <dir>`, `--font-path <dir>` (repeatable), `--ignore-system-font
    header. Lines and rectangles become native shapes, text stays editable, and
    anything else is embedded as a transparent picture. Text that changes with
    the page number between page 1 and page 2 becomes a Word `PAGE` field.
-5. **Fallback.** Content with no Word equivalent is laid out by Typst and
+5. **Named styles** (`src/ooxml/styles.rs`). `Normal` takes the font, size,
+   spacing and alignment most body text uses, and each heading level gets a
+   `Heading N` style. Paragraphs name their style and write only what differs
+   from it, so changing `Normal` in Word restyles the body. Line positions are
+   unchanged.
+6. **Fallback.** Content with no Word equivalent is laid out by Typst and
    embedded as a PNG, with a warning, so nothing silently disappears.
 
 ## Accuracy

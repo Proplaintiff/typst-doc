@@ -3,10 +3,11 @@
 use std::fmt::Write;
 
 use super::Ctx;
+use super::styles::{ParLook, ParStyle, RunLook, write_par_look, write_run_diff};
 use super::drawing::{write_anchor, write_inline_picture};
 use super::xml::esc;
 use crate::model::*;
-use crate::units::{eighths, half_points, twips};
+use crate::units::{eighths, twips};
 
 pub fn write_blocks(ctx: &mut Ctx, out: &mut String, blocks: &[Block]) {
     for block in blocks {
@@ -18,16 +19,23 @@ pub fn write_blocks(ctx: &mut Ctx, out: &mut String, blocks: &[Block]) {
 }
 
 pub fn write_paragraph(ctx: &mut Ctx, out: &mut String, par: &Paragraph) {
+    let style = ctx.styles.style_for(&par.props).clone();
     out.push_str("<w:p>");
-    write_par_props(out, &par.props);
-    for inline in &par.inlines {
-        write_inline(ctx, out, inline);
-    }
+    write_par_props(out, &par.props, &style);
+    ctx.with_run_base(style.run, |ctx| {
+        for inline in &par.inlines {
+            write_inline(ctx, out, inline);
+        }
+    });
     out.push_str("</w:p>");
 }
 
-fn write_par_props(out: &mut String, p: &ParProps) {
+/// The paragraph's style and whatever it sets differently from that style.
+fn write_par_props(out: &mut String, p: &ParProps, style: &ParStyle) {
     out.push_str("<w:pPr>");
+    if !style.is_normal() {
+        let _ = write!(out, r#"<w:pStyle w:val="{}"/>"#, style.id);
+    }
     if p.keep_next {
         out.push_str("<w:keepNext/>");
     }
@@ -52,101 +60,28 @@ fn write_par_props(out: &mut String, p: &ParProps) {
         }
         out.push_str("</w:tabs>");
     }
-    let _ = write!(
-        out,
-        r#"<w:spacing w:before="{}" w:after="{}""#,
-        twips(p.space_before.max(0.0)),
-        twips(p.space_after.max(0.0))
-    );
-    match p.line_exact {
-        Some(line) => {
-            let _ = write!(out, r#" w:line="{}" w:lineRule="exact"/>"#, twips(line).max(1));
-        }
-        None => out.push_str(r#" w:line="240" w:lineRule="auto"/>"#),
-    }
-    let first = if p.indent_first >= 0.0 {
-        format!(r#"w:firstLine="{}""#, twips(p.indent_first))
-    } else {
-        format!(r#"w:hanging="{}""#, twips(-p.indent_first))
-    };
-    let _ = write!(
-        out,
-        r#"<w:ind w:left="{}" w:right="{}" {first}/>"#,
-        twips(p.indent_left),
-        twips(p.indent_right)
-    );
-    let jc = match p.align {
-        Align::Left => "left",
-        Align::Center => "center",
-        Align::Right => "right",
-        Align::Justify => "both",
-    };
-    let _ = write!(out, r#"<w:jc w:val="{jc}"/>"#);
-    if let Some(level) = p.outline_level {
+    write_par_look(out, &ParLook::of(p), Some(&style.par));
+    if let Some(level) = p.outline_level.filter(|_| p.outline_level != style.outline_level) {
         let _ = write!(out, r#"<w:outlineLvl w:val="{level}"/>"#);
     }
-    write_run_props(out, &p.mark);
+    write_run_diff(out, &p.mark, &style.run);
     out.push_str("</w:pPr>");
-}
-
-pub fn write_run_props(out: &mut String, p: &RunProps) {
-    out.push_str("<w:rPr>");
-    if let Some(font) = &p.font {
-        let f = esc(font);
-        let _ = write!(
-            out,
-            r#"<w:rFonts w:ascii="{f}" w:hAnsi="{f}" w:eastAsia="{f}" w:cs="{f}"/>"#
-        );
-    }
-    if p.bold {
-        out.push_str("<w:b/><w:bCs/>");
-    }
-    if p.italic {
-        out.push_str("<w:i/><w:iCs/>");
-    }
-    if p.strike {
-        out.push_str("<w:strike/>");
-    }
-    if let Some(color) = p.color {
-        let _ = write!(out, r#"<w:color w:val="{}"/>"#, color.hex());
-    }
-    if let Some(spacing) = p.spacing {
-        let _ = write!(out, r#"<w:spacing w:val="{}"/>"#, twips(spacing));
-    }
-    if let Some(raise) = p.raise {
-        let _ = write!(out, r#"<w:position w:val="{}"/>"#, half_points(raise));
-    }
-    if let Some(size) = p.size {
-        let hp = half_points(size).max(1);
-        let _ = write!(out, r#"<w:sz w:val="{hp}"/><w:szCs w:val="{hp}"/>"#);
-    }
-    if p.underline {
-        out.push_str(r#"<w:u w:val="single"/>"#);
-    }
-    if let Some(va) = p.vert_align {
-        let val = match va {
-            VertAlign::Superscript => "superscript",
-            VertAlign::Subscript => "subscript",
-        };
-        let _ = write!(out, r#"<w:vertAlign w:val="{val}"/>"#);
-    }
-    out.push_str("</w:rPr>");
 }
 
 pub fn write_inline(ctx: &mut Ctx, out: &mut String, inline: &Inline) {
     match inline {
         Inline::Text { text, props } => {
             out.push_str("<w:r>");
-            write_run_props(out, props);
+            write_run_diff(out, props, &ctx.run_base);
             let _ = write!(out, r#"<w:t xml:space="preserve">{}</w:t></w:r>"#, esc(text));
         }
         Inline::Break => out.push_str("<w:r><w:br/></w:r>"),
         Inline::Tab { props } => {
             out.push_str("<w:r>");
-            write_run_props(out, props);
+            write_run_diff(out, props, &ctx.run_base);
             out.push_str("<w:tab/></w:r>");
         }
-        Inline::Field { instr, shown, props } => write_field(out, instr, shown, props),
+        Inline::Field { instr, shown, props } => write_field(out, instr, shown, props, &ctx.run_base),
         Inline::Picture(picture) => {
             out.push_str("<w:r>");
             write_inline_picture(ctx, out, picture);
@@ -160,10 +95,10 @@ pub fn write_inline(ctx: &mut Ctx, out: &mut String, inline: &Inline) {
     }
 }
 
-fn write_field(out: &mut String, instr: &str, shown: &str, props: &RunProps) {
+fn write_field(out: &mut String, instr: &str, shown: &str, props: &RunProps, base: &RunLook) {
     let mut run = |body: &str| {
         out.push_str("<w:r>");
-        write_run_props(out, props);
+        write_run_diff(out, props, base);
         out.push_str(body);
         out.push_str("</w:r>");
     };
@@ -331,8 +266,9 @@ mod tests {
             italic: true,
             ..Default::default()
         };
+        let base = RunLook::of(&RunProps { font: Some("Arial".into()), ..Default::default() });
         let mut out = String::new();
-        write_run_props(&mut out, &props);
+        write_run_diff(&mut out, &props, &base);
         assert!(out.contains(r#"w:ascii="Times New Roman""#));
         assert!(out.contains("<w:b/>"));
         assert!(out.contains("<w:i/>"));

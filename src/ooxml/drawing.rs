@@ -119,9 +119,13 @@ fn write_text_box(
         emu(height),
         twips(line_exact).max(1),
     );
-    for inline in inlines {
-        write_inline(ctx, out, inline);
-    }
+    // The text box paragraph names no style, so its runs are measured against Normal.
+    let normal = ctx.styles.normal.run.clone();
+    ctx.with_run_base(normal, |ctx| {
+        for inline in inlines {
+            write_inline(ctx, out, inline);
+        }
+    });
     out.push_str(concat!(
         r#"</w:p></w:txbxContent></wps:txbx>"#,
         r#"<wps:bodyPr rot="0" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t" anchorCtr="0" upright="1">"#,

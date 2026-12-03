@@ -3,6 +3,7 @@
 mod body;
 mod drawing;
 mod parts;
+pub mod styles;
 mod xml;
 
 use std::fmt::Write as _;
@@ -12,15 +13,31 @@ use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 use crate::model::{Document, Drawing, Section};
+use styles::{RunLook, StyleSheet};
 use crate::units::twips;
 
 /// Per-package serialization state.
 #[derive(Debug, Default)]
 pub struct Ctx {
     next_id: u32,
+    styles: StyleSheet,
+    /// The run look of the paragraph being written; runs write only what differs.
+    run_base: RunLook,
 }
 
 impl Ctx {
+    fn new(styles: StyleSheet) -> Self {
+        let run_base = styles.normal.run.clone();
+        Self { next_id: 0, styles, run_base }
+    }
+
+    /// Runs `write` with runs measured against `base`, then restores the previous base.
+    fn with_run_base(&mut self, base: RunLook, write: impl FnOnce(&mut Self)) {
+        let previous = std::mem::replace(&mut self.run_base, base);
+        write(self);
+        self.run_base = previous;
+    }
+
     /// Returns a fresh drawing id, unique within the package.
     fn next_id(&mut self) -> u32 {
         self.next_id += 1;
@@ -35,7 +52,7 @@ fn media_rel_id(index: usize) -> String {
 
 /// Serializes the document into the bytes of a `.docx` file.
 pub fn write_docx(doc: &Document) -> Result<Vec<u8>, String> {
-    let mut ctx = Ctx::default();
+    let mut ctx = Ctx::new(StyleSheet::from_blocks(&doc.body));
     let document_xml = document_part(&mut ctx, doc);
     let header_xml = furniture_part(&mut ctx, "hdr", &doc.section.furniture);
     let first_header_xml = doc
@@ -54,7 +71,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>, String> {
             "word/_rels/document.xml.rels".into(),
             parts::document_rels(&doc.media, first_header_xml.is_some()).into_bytes(),
         ),
-        ("word/styles.xml".into(), parts::STYLES.as_bytes().to_vec()),
+        ("word/styles.xml".into(), styles::styles_part(&ctx.styles).into_bytes()),
         ("word/settings.xml".into(), parts::SETTINGS.as_bytes().to_vec()),
         ("word/fontTable.xml".into(), parts::FONT_TABLE.as_bytes().to_vec()),
         ("word/header1.xml".into(), header_xml.into_bytes()),

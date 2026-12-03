@@ -297,3 +297,85 @@ fn placed_content_becomes_anchored_text_on_its_page() {
     let xml = zip_part(&bytes, "word/document.xml");
     assert!(xml.contains(r#"behindDoc="0""#), "body drawings should be in front");
 }
+
+/// The paragraphs (`<w:p>…</w:p>`) of a part, without nested text boxes.
+fn paragraphs_of(xml: &str) -> Vec<&str> {
+    xml.split("<w:p>").skip(1).map(|p| p.split("</w:p>").next().unwrap_or("")).collect()
+}
+
+const STYLED: &str = concat!(
+    "#set text(font: \"Liberation Serif\", size: 12pt)\n",
+    "#show heading: set text(size: 14pt)\n",
+    "= Motion to Strike\n",
+    "First paragraph of ordinary body text that sets the common look.\n\n",
+    "Second paragraph of ordinary body text, with *bold words* inside it.\n\n",
+    "#text(size: 9pt)[Small print that differs from the body.]\n",
+    "== Argument\n",
+    "Third paragraph of body text.\n",
+);
+
+#[test]
+fn styles_part_defines_normal_from_the_body_text_and_headings() {
+    let doc = compile_source(STYLED);
+    let bytes = typst_docx::ooxml::write_docx(&doc.model).unwrap();
+    let styles = zip_part(&bytes, "word/styles.xml");
+    let normal = styles.split(r#"w:styleId="Normal""#).nth(1).unwrap().split("</w:style>").next().unwrap();
+    assert!(normal.contains(r#"w:ascii="Liberation Serif""#), "{normal}");
+    assert!(normal.contains(r#"<w:sz w:val="24"/>"#), "{normal}");
+    for (id, name, level) in [("Heading1", "heading 1", 0), ("Heading2", "heading 2", 1)] {
+        let style = styles
+            .split(&format!(r#"w:styleId="{id}""#))
+            .nth(1)
+            .unwrap_or_else(|| panic!("no {id} in {styles}"))
+            .split("</w:style>")
+            .next()
+            .unwrap();
+        assert!(style.contains(&format!(r#"<w:name w:val="{name}"/>"#)), "{style}");
+        assert!(style.contains(r#"<w:basedOn w:val="Normal"/>"#), "{style}");
+        assert!(style.contains(&format!(r#"<w:outlineLvl w:val="{level}"/>"#)), "{style}");
+        assert!(style.contains("<w:b/>"), "{style}");
+        assert!(style.contains(r#"<w:sz w:val="28"/>"#), "{style}");
+    }
+}
+
+#[test]
+fn body_paragraphs_use_styles_and_keep_only_their_differences() {
+    let doc = compile_source(STYLED);
+    let bytes = typst_docx::ooxml::write_docx(&doc.model).unwrap();
+    let document = zip_part(&bytes, "word/document.xml");
+    let paragraphs = paragraphs_of(&document);
+    let find = |needle: &str| *paragraphs.iter().find(|p| p.contains(needle)).unwrap_or_else(|| panic!("no {needle}"));
+
+    let heading = find("Motion to Strike");
+    assert!(heading.contains(r#"<w:pStyle w:val="Heading1"/>"#), "{heading}");
+    assert!(!heading.contains("<w:outlineLvl"), "outline level comes from the style: {heading}");
+    assert!(!heading.contains("<w:rFonts"), "{heading}");
+    assert!(!heading.contains("<w:sz "), "{heading}");
+    assert!(find("Argument").contains(r#"<w:pStyle w:val="Heading2"/>"#));
+
+    let body = find("First paragraph");
+    assert!(!body.contains("<w:pStyle"), "Normal is the default: {body}");
+    assert!(!body.contains("<w:rFonts"), "font comes from Normal: {body}");
+    assert!(!body.contains("<w:sz "), "size comes from Normal: {body}");
+
+    let bold = find("bold words");
+    assert!(bold.contains("<w:b/>"), "{bold}");
+
+    let small = find("Small print");
+    assert!(small.contains(r#"<w:sz w:val="18"/>"#), "differences stay direct: {small}");
+}
+
+#[test]
+fn styled_export_keeps_the_same_layout() {
+    let doc = compile("california-pleading.typ");
+    let bytes = typst_docx::ooxml::write_docx(&doc.model).unwrap();
+    let document = zip_part(&bytes, "word/document.xml");
+    let styles = zip_part(&bytes, "word/styles.xml");
+    // Exact line heights the layout depends on are still present, either on the
+    // paragraph or in the style it uses.
+    assert!(document.contains(r#"w:lineRule="exact""#) || styles.contains(r#"w:lineRule="exact""#));
+    // Most body paragraphs no longer repeat the body font.
+    let paragraphs = paragraphs_of(&document);
+    let with_font = paragraphs.iter().filter(|p| p.contains("<w:rFonts")).count();
+    assert!(with_font * 4 < paragraphs.len(), "{with_font} of {} paragraphs set a font", paragraphs.len());
+}
