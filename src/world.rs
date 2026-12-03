@@ -112,3 +112,41 @@ impl typst_kit::diagnostics::DiagnosticWorld for SystemWorld {
         id.vpath().get_without_slash().to_string()
     }
 }
+
+/// Font metrics for the DOCX importer, read from the world's fonts.
+impl crate::import::emit::metrics::FontMetrics for SystemWorld {
+    fn line(&self, family: &str) -> Option<crate::import::emit::metrics::LineMetrics> {
+        let index = self.book().select(&family.to_lowercase(), typst::text::FontVariant::default())?;
+        let font = self.font(index)?;
+        let face = ttf_parser::Face::parse(font.data(), font.index()).ok()?;
+        let upem = f64::from(face.units_per_em());
+        Some(crate::import::emit::metrics::LineMetrics {
+            ascent: f64::from(face.ascender()) / upem,
+            descent: -f64::from(face.descender()) / upem,
+            gap: f64::from(face.line_gap()) / upem,
+        })
+    }
+
+    fn width(&self, family: &str, bold: bool, italic: bool, text: &str) -> Option<f64> {
+        use typst::text::{FontStyle, FontVariant, FontWeight};
+        let variant = FontVariant {
+            style: if italic { FontStyle::Italic } else { FontStyle::Normal },
+            weight: if bold { FontWeight::BOLD } else { FontWeight::REGULAR },
+            ..FontVariant::default()
+        };
+        let index = self.book().select(&family.to_lowercase(), variant)?;
+        let font = self.font(index)?;
+        let face = ttf_parser::Face::parse(font.data(), font.index()).ok()?;
+        let upem = f64::from(face.units_per_em());
+        let mut width = 0.0;
+        for c in text.chars() {
+            // Characters the font lacks come from a fallback font; symbols
+            // like checkboxes are about an em wide.
+            width += match face.glyph_index(c) {
+                Some(glyph) => f64::from(face.glyph_hor_advance(glyph).unwrap_or(0)) / upem,
+                None => 0.9,
+            };
+        }
+        Some(width)
+    }
+}

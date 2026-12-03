@@ -2752,6 +2752,7 @@ dependencies = [
  "clap",
  "comemo",
  "ecow",
+ "roxmltree 0.20.0",
  "rustc-hash",
  "smallvec",
  "tempfile",

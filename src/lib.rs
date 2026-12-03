@@ -5,6 +5,7 @@
 //! page-anchored drawings.
 
 pub mod convert;
+pub mod import;
 pub mod library;
 pub mod model;
 pub mod ooxml;
@@ -32,6 +33,24 @@ pub fn compile_file(input: &Path, options: &WorldOptions) -> Result<Compiled, St
     let world = SystemWorld::new(input, options)?;
     let Warned { output, warnings } = typst::compile::<DocxDocument>(&world);
     Ok(Compiled {
+        document: output.map_err(|errors| errors.to_vec()),
+        warnings: warnings.to_vec(),
+        world,
+    })
+}
+
+/// The result of compiling a file to pages only.
+pub struct CompiledPages {
+    pub world: SystemWorld,
+    pub document: Result<typst_layout::PagedDocument, Vec<SourceDiagnostic>>,
+    pub warnings: Vec<SourceDiagnostic>,
+}
+
+/// Compiles a Typst file to pages (for PDF output), without DOCX conversion.
+pub fn compile_pages(input: &Path, options: &WorldOptions) -> Result<CompiledPages, String> {
+    let world = SystemWorld::new(input, options)?;
+    let Warned { output, warnings } = typst::compile::<typst_layout::PagedDocument>(&world);
+    Ok(CompiledPages {
         document: output.map_err(|errors| errors.to_vec()),
         warnings: warnings.to_vec(),
         world,

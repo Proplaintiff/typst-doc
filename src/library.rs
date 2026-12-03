@@ -1,6 +1,6 @@
 //! A variant of the standard library used when realizing content for DOCX.
 //!
-//! The paged target turns grids, tables, lists and lines into opaque layout
+//! The paged target turns grids, tables, lists, lines and padding into opaque layout
 //! callbacks. For DOCX we need their structure, so those native show rules
 //! are replaced with rules that wrap the untouched element in a plain block.
 //! Everything else (user show rules, set rules, paragraph grouping, the
@@ -8,7 +8,7 @@
 
 use typst::foundations::{Content, NativeElement, NativeRuleMap, Packed, Target};
 use typst::foundations::Smart;
-use typst::layout::{Alignment, BlockBody, BlockElem, GridCell, GridElem, VElem};
+use typst::layout::{Alignment, BlockBody, BlockElem, GridCell, GridElem, PadElem, VElem};
 use typst::model::{EnumElem, ListElem, ParElem, TableCell, TableElem};
 use typst::visualize::LineElem;
 use typst::Library;
@@ -21,6 +21,8 @@ pub fn docx_library(base: &Library) -> Library {
     rules.replace::<GridElem>(Target::Paged, |elem, _, _| Ok(wrap(elem)));
     rules.replace::<TableElem>(Target::Paged, |elem, _, _| Ok(wrap(elem)));
     rules.replace::<LineElem>(Target::Paged, |elem, _, _| Ok(wrap(elem)));
+    // Padding becomes paragraph indents and spacing.
+    rules.replace::<PadElem>(Target::Paged, |elem, _, _| Ok(wrap(elem)));
     // Cells: keep the alignment but not the padding, which becomes Word cell
     // margins (Typst pads with an opaque layout block).
     rules.replace::<GridCell>(Target::Paged, |elem, _, styles| {
@@ -83,6 +85,7 @@ pub fn unwrap_marker(body: &Content) -> Option<&Content> {
         && (body.is::<GridElem>()
             || body.is::<TableElem>()
             || body.is::<LineElem>()
+            || body.is::<PadElem>()
             || body.is::<ListElem>()
             || body.is::<EnumElem>());
     is_marker.then_some(body)

@@ -1,16 +1,25 @@
 # typst-docx
 
-Compiles Typst documents to Word (`.docx`) using the real Typst compiler, with
-page-accurate layout. It is built for formats where position matters, such as
-pleading paper with numbered lines, rules and footers, and it keeps the body
-editable in Word.
+Converts between Typst and Word (`.docx`) with page-accurate layout, in both
+directions. It is built for formats where position matters, such as pleading
+paper with numbered lines, rules and footers.
+
+- **Typst → Word** uses the real Typst compiler and keeps the body editable
+  in Word.
+- **Word → Typst** writes readable Typst source that reproduces the Word
+  layout, and extracts the images.
 
 ```bash
-cargo run --release -- input.typ                 # writes input.docx
-cargo run --release -- input.typ -o out.docx --pdf   # also writes Typst's PDF for comparison
+cargo install --path . --locked
+
+typst-docx input.typ                    # writes input.docx
+typst-docx input.typ -o out.docx --pdf  # also writes Typst's PDF for comparison
+typst-docx letter.docx                  # writes letter.typ and letter-media/
+typst-docx letter.docx --pdf            # also compiles the result to letter.pdf
 ```
 
-Options: `--root <dir>`, `--font-path <dir>` (repeatable), `--ignore-system-fonts`.
+The direction is chosen by the input's extension. Options: `--root <dir>`,
+`--font-path <dir>` (repeatable), `--ignore-system-fonts`.
 
 ## How it works
 
@@ -117,6 +126,46 @@ pictures (fall back to PNG), `grid.hline`/`vline`, columns, odd/even headers.
 Headers and footers whose text changes after page 2 for reasons other than
 the page number (for example, running section titles) are frozen at page 2.
 
+## Word → Typst
+
+`src/import/` reads the package into a resolved model (`ir.rs`) and writes
+Typst (`emit/`):
+
+1. **Styles and numbering are resolved** (document defaults, style chains,
+   table styles, numbering levels, direct formatting), so the output does
+   not depend on Word's style system. Document-wide set rules come from the
+   formatting most body text uses; paragraphs and runs that differ get
+   scoped set rules or `#text(..)`, `*strong*`, `_emph_`, `#underline[..]`.
+2. **Line positions follow Word.** Each line's height is set through text
+   edges with zero leading: single and multiple spacing use the font's
+   ascent, descent and line gap (read from the installed font), exact
+   spacing puts the baseline at 80% of the line. Paragraphs are separated
+   by the larger of space after and space before, as Word does; the most
+   common gap is `par.spacing` and other gaps get `#v(..)`. Empty paragraphs
+   become blank space.
+3. **Tabs** become boxes that end at Word's tab stops (measured with the real
+   font widths), right and center stops at the end of a line become
+   `#h(1fr)`, and underlined tabs (form blanks) draw their line.
+4. **Structure:** headings (styled after Word's heading styles), numbered and
+   bulleted paragraphs with Word's labels, tables (column widths, spans,
+   merges, borders, shading, padding, row heights), images, hyperlinks,
+   footnotes, page numbers, form checkboxes, sections (page setup, columns,
+   continuous breaks), headers and footers (first page, even pages).
+   Drawings anchored in headers, such as pleading rules and line numbers in
+   text boxes, go into the page background at their exact positions.
+
+Checked against LibreOffice's rendering of eight real documents (pleading
+templates, a petition form, a letter, scheduling orders): pleading paper and
+forms are within about 1pt line by line. Remaining differences are lines that
+wrap one word differently, because LibreOffice and Typst measure text
+slightly differently.
+
+**Not yet:** equations (kept as plain text), charts and SmartArt, EMF/WMF
+images (Typst cannot load them; a placeholder box marks the spot), text
+wrapping around floating images, comments and tracked-change markup
+(insertions are kept, deletions dropped), and field codes other than page
+numbers, hyperlinks and checkboxes (their last shown result is kept).
+
 ## Development
 
 ```bash
@@ -127,4 +176,4 @@ cargo clippy --all-targets
 Layout: `src/world.rs` (file, font and package access), `src/output.rs`
 (Typst `Output`), `src/library.rs` (DOCX realization rules), `src/convert/`
 (Typst → model), `src/model.rs` (format-neutral Word model), `src/ooxml/`
-(model → `.docx`).
+(model → `.docx`), `src/import/` (`.docx` → Typst).

@@ -298,6 +298,54 @@ fn placed_content_becomes_anchored_text_on_its_page() {
     assert!(xml.contains(r#"behindDoc="0""#), "body drawings should be in front");
 }
 
+fn first_paragraph(doc: &DocxDocument) -> &typst_docx::model::Paragraph {
+    doc.model
+        .body
+        .iter()
+        .find_map(|b| match b {
+            Block::Paragraph(p) if !p.inlines.is_empty() => Some(p),
+            _ => None,
+        })
+        .expect("a paragraph")
+}
+
+#[test]
+fn pad_becomes_paragraph_indents() {
+    let doc = compile_source("#pad(left: 18pt, right: 10pt)[#set par(hanging-indent: 9pt)\nPadded text]");
+    let par = first_paragraph(&doc);
+    assert!(!par.inlines.iter().any(|i| matches!(i, Inline::Picture(_))), "pad was embedded as an image");
+    assert!((par.props.indent_left - 27.0).abs() < 1e-6, "left {}", par.props.indent_left);
+    assert!((par.props.indent_right - 10.0).abs() < 1e-6, "right {}", par.props.indent_right);
+    assert!((par.props.indent_first + 9.0).abs() < 1e-6, "first {}", par.props.indent_first);
+    assert!(all_text(&doc.model.body).contains("Padded text"));
+}
+
+#[test]
+fn fixed_width_boxes_keep_their_width() {
+    // Tab-like boxes from imported Word documents: an empty one and one with
+    // content must both take their full width before the following text.
+    let doc = compile_source("#box(width: 36pt)[]#box(width: 72pt)[ab])x");
+    let par = first_paragraph(&doc);
+    assert!(!par.inlines.iter().any(|i| matches!(i, Inline::Picture(_))));
+    let spaces: Vec<f64> = par
+        .inlines
+        .iter()
+        .filter_map(|i| match i {
+            Inline::Text { text, props } if text == " " => props.spacing,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spaces.len(), 2, "inlines: {:?}", par.inlines);
+    // Each space run plus one space character fills its box: 36pt for the
+    // empty box, 72pt minus the width of "ab" (about 10pt) for the other.
+    let space = 36.0 - spaces[0];
+    assert!(space > 1.0 && space < 6.0, "spacing {spaces:?}");
+    let ab = 72.0 - (spaces[1] + space);
+    assert!(ab > 6.0 && ab < 16.0, "spacing {spaces:?}");
+    let text = all_text(&doc.model.body);
+    assert!(text.contains("ab") && text.contains(")x"), "{text:?}");
+}
+
 /// The paragraphs (`<w:p>…</w:p>`) of a part, without nested text boxes.
 fn paragraphs_of(xml: &str) -> Vec<&str> {
     xml.split("<w:p>").skip(1).map(|p| p.split("</w:p>").next().unwrap_or("")).collect()

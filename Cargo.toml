@@ -7,6 +7,7 @@ edition = "2024"
 clap = { version = "4.6.10", features = ["derive"] }
 comemo = "0.5.1"
 ecow = "0.2.6"
+roxmltree = "0.20"
 rustc-hash = "2"
 smallvec = "1"
 ttf-parser = "0.25"

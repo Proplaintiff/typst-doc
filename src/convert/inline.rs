@@ -2,7 +2,7 @@
 
 use typst::diag::SourceResult;
 use typst::foundations::{Content, Resolve, StyleChain};
-use typst::introspection::{SplitLocator, TagElem};
+use typst::introspection::{Locator, SplitLocator, TagElem};
 use typst::layout::{BoxElem, HElem, Sizing, Spacing};
 use typst::routines::{Arenas, FragmentKind, Pair};
 use typst::text::{
@@ -13,6 +13,9 @@ use super::Converter;
 use super::block::spacing_amount;
 use super::text::{line_metrics, run_props};
 use crate::model::{Inline, RunProps};
+
+/// Box padding narrower than this is ignored.
+const MIN_BOX_REST: f64 = 0.01;
 
 /// The converted inline content of one paragraph.
 #[derive(Debug, Default)]
@@ -107,25 +110,43 @@ impl Converter<'_, '_> {
         quoter: &mut SmartQuoter,
         fr: &mut bool,
     ) -> SourceResult<()> {
-        match elem.body.get_ref(styles) {
-            Some(body) => {
-                let arenas = Arenas::default();
-                let (inner, kind) = self.realize_fragment(locator, &arenas, body, styles)?;
-                if kind == FragmentKind::Inline {
-                    self.collect(locator, &inner, width, pieces, quoter, fr)
-                } else {
-                    self.inline_fallback(locator, child, styles, width, pieces)
-                }
+        let fixed = match elem.width.get(styles) {
+            Sizing::Rel(rel) => Some(rel.abs.resolve(styles).to_pt() + rel.rel.get() * width),
+            _ => None,
+        };
+        let Some(body) = elem.body.get_ref(styles) else {
+            if let Some(amount) = fixed {
+                let space = line_metrics(self.engine.world, styles).space;
+                pieces.push(Piece::Space(amount, run_props(styles), space));
             }
-            None => {
-                if let Sizing::Rel(rel) = elem.width.get(styles) {
-                    let amount = rel.abs.resolve(styles).to_pt() + rel.rel.get() * width;
-                    let space = line_metrics(self.engine.world, styles).space;
-                    pieces.push(Piece::Space(amount, run_props(styles), space));
-                }
-                Ok(())
+            return Ok(());
+        };
+        let arenas = Arenas::default();
+        let (inner, kind) = self.realize_fragment(locator, &arenas, body, styles)?;
+        let empty = inner.iter().all(|(content, _)| content.is::<TagElem>());
+        if kind != FragmentKind::Inline && !empty {
+            return self.inline_fallback(locator, child, styles, width, pieces);
+        }
+        self.collect(locator, &inner, width, pieces, quoter, fr)?;
+        // A fixed-width box (e.g. a tab cell) is padded out to its width:
+        // the rest of the box after its content becomes sized space.
+        if let Some(amount) = fixed {
+            let natural = self.natural_width(body, styles)?;
+            let rest = amount - natural;
+            if rest.abs() > MIN_BOX_REST {
+                let space = line_metrics(self.engine.world, styles).space;
+                pieces.push(Piece::Space(rest, run_props(styles), space));
             }
         }
+        Ok(())
+    }
+
+    /// The width of inline content laid out on one line, measured with a
+    /// throwaway locator so the real one is untouched.
+    fn natural_width(&mut self, body: &Content, styles: StyleChain) -> SourceResult<f64> {
+        let mut probe = Locator::root().split();
+        let frame = self.layout_with_paged_rules(&mut probe, body, styles, 0.0, true)?;
+        Ok(frame.width().to_pt())
     }
 
     fn inline_fallback(

@@ -4,8 +4,8 @@ use typst::diag::SourceResult;
 use typst::foundations::{Content, Packed, Resolve, Smart, StyleChain};
 use typst::introspection::{Locator, SplitLocator, Tag, TagElem};
 use typst::layout::{
-    AlignElem, BlockBody, BlockElem, ColbreakElem, FixedAlignment, PagebreakElem, PlaceElem,
-    Sizing, Spacing, VElem,
+    Abs, AlignElem, BlockBody, BlockElem, ColbreakElem, FixedAlignment, PadElem, PagebreakElem,
+    PlaceElem, Sizing, Spacing, VElem,
 };
 use typst::model::{HeadingElem, ParElem};
 use typst::text::TextElem;
@@ -279,6 +279,33 @@ impl Converter<'_, '_> {
         Ok(Elem::exact(vec![Block::Table(table)]))
     }
 
+    /// Converts padded content: horizontal padding becomes paragraph
+    /// indents, vertical padding shifts the content within its box.
+    pub fn pad(
+        &mut self,
+        locator: &mut SplitLocator,
+        pad: &Packed<PadElem>,
+        styles: StyleChain,
+        width: f64,
+    ) -> SourceResult<Elem> {
+        let base = Abs::pt(width);
+        let left = pad.left.resolve(styles).relative_to(base).to_pt();
+        let right = pad.right.resolve(styles).relative_to(base).to_pt();
+        // Vertical ratios are relative to the region height, which a Word
+        // flow does not have; only their absolute part is kept.
+        let top = pad.top.resolve(styles).abs.to_pt();
+        let bottom = pad.bottom.resolve(styles).abs.to_pt();
+        let inner = (width - left - right).max(1.0);
+        let mut elem = self.content_flow(locator, &pad.body, styles, inner)?;
+        if elem.blocks.is_empty() && top + bottom > flow::MIN_SPACER {
+            return Ok(Elem::exact(vec![flow::spacer(top + bottom)]));
+        }
+        indent_blocks(&mut elem.blocks, left, right);
+        elem.top += top;
+        elem.bottom -= bottom;
+        Ok(elem)
+    }
+
     /// Converts arbitrary block content into one flow element.
     pub fn content_flow(
         &mut self,
@@ -391,6 +418,17 @@ fn indent_for_width(blocks: &mut [Block], container: f64, width: f64, align: Ali
                     table.align = align;
                 }
             }
+        }
+    }
+}
+
+/// Shifts the edges of padded paragraphs inward. Tables keep their
+/// position, since Word tables have no matching indent here.
+fn indent_blocks(blocks: &mut [Block], left: f64, right: f64) {
+    for block in blocks {
+        if let Block::Paragraph(par) = block {
+            par.props.indent_left += left;
+            par.props.indent_right += right;
         }
     }
 }

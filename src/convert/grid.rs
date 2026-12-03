@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use typst::introspection::{Locator, SplitLocator, TagElem};
 use typst::layout::{
-    Alignment, BlockBody, BlockElem, GridCell, GridElem, Sizing, VAlignment,
+    Alignment, BlockBody, BlockElem, GridCell, GridElem, PadElem, Sizing, VAlignment,
 };
 use typst::layout::resolve::{Cell as ResolvedCell, CellGrid, Entry};
 use typst::model::{EnumElem, ListElem, TableCell, TableElem};
@@ -49,6 +49,8 @@ impl Converter<'_, '_> {
             self.list(locator, list, styles, width)
         } else if let Some(list) = inner.to_packed::<EnumElem>() {
             self.enumeration(locator, list, styles, width)
+        } else if let Some(pad) = inner.to_packed::<PadElem>() {
+            self.pad(locator, pad, styles, width)
         } else {
             self.fallback_block(locator, inner, styles, width)
         }
